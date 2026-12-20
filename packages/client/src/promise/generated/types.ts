@@ -3193,6 +3193,7 @@ export type ConfigEntry =
           opencode_api?: boolean
           idle_compaction?: boolean
           compaction_jobs?: boolean
+          compaction_limits?: boolean
           sqlite_fts?: boolean
           portkey?: boolean
           bifrost?: boolean
