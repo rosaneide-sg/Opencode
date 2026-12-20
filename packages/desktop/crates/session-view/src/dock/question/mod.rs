@@ -216,11 +216,21 @@ impl Dock {
         self.typed.entry(format!("{form}/{key}")).or_insert_with(|| TextEdit::new(""))
     }
 
+    pub(super) fn field_edit(&mut self, form: &str, key: &str, sensitive: bool) -> &mut TextEdit {
+        let edit = self.typed_mut(form, key);
+        if sensitive && !edit.is_secure() {
+            edit.set_secure(true);
+        }
+        edit
+    }
+
     pub fn answer(&self, id: &str, fields: &[Field]) -> Option<Value> {
         let mut answer = serde_json::Map::new();
         for f in fields {
             let k = format!("{id}/{}", f.key);
-            let typed = self.typed.get(&k).filter(|_| self.custom_on(&k)).map(|t| t.text.trim().to_owned()).filter(|t| !t.is_empty());
+            let typed = self.typed.get(&k).filter(|_| self.custom_on(&k))
+                .map(|t| if f.kind == FieldKind::Sensitive { t.text.as_str() } else { t.text.trim() })
+                .filter(|t| !t.is_empty()).map(str::to_owned);
             let picks = self.picks.get(&k).cloned().unwrap_or_default();
             let v = match f.kind {
                 FieldKind::Multi => {
@@ -230,7 +240,7 @@ impl Dock {
                 }
                 FieldKind::Boolean => picks.first().map(|v| Value::Bool(v == "true")),
                 FieldKind::Number => typed.and_then(|t| t.parse::<f64>().ok()).map(Value::from),
-                FieldKind::Text => typed.or_else(|| picks.first().cloned()).map(Value::from),
+                FieldKind::Text | FieldKind::Sensitive => typed.or_else(|| picks.first().cloned()).map(Value::from),
             };
             match v {
                 Some(v) => {
@@ -329,6 +339,10 @@ pub struct Form {
 impl Form {
     pub(super) fn key(&self, tab: usize) -> String {
         format!("{}/{}", self.id, self.fields[tab].key)
+    }
+    pub(super) fn edit<'a>(&self, dock: &'a mut Dock, tab: usize) -> &'a mut TextEdit {
+        let field = &self.fields[tab];
+        dock.field_edit(&self.id, &field.key, field.kind == FieldKind::Sensitive)
     }
     pub(super) fn multi(&self, tab: usize) -> bool {
         self.fields[tab].kind == FieldKind::Multi
@@ -515,12 +529,11 @@ fn prepare_input_in<'a>(d: &'a mut Dock, f: &Form, tab: usize) -> &'a mut TextEd
     let clear_kept = !d.custom_on(&k) && has_typed_text_in(d, f, tab, false);
     let focused = d.focused_field(&f.id, &f.fields) == Some(f.fields[tab].key.as_str());
     if clear_kept {
-        let e = d.typed_mut(&f.id, &f.fields[tab].key);
-        *e = TextEdit::new("");
-        e.focused = focused;
+        d.typed.remove(&k);
+        f.edit(d, tab).focused = focused;
     }
     if focused { mark_custom_active(d, &k, f.multi(tab)); } else { mark_custom(d, &k, f.multi(tab)); }
-    d.typed_mut(&f.id, &f.fields[tab].key)
+    f.edit(d, tab)
 }
 
 pub(super) fn mark_custom_active(d: &mut Dock, k: &str, multi: bool) {
@@ -664,6 +677,6 @@ pub fn key<S: DockHost>(s: &mut S, ev: &KeyEvent, tx: &mut Tx) -> bool { compose
 pub(super) fn insert_typed_newline_in(d: &mut Dock, f: &Form, tab: usize) {
     let (k, multi) = (f.key(tab), f.multi(tab));
     let d = ensure_dock(d, f);
-    d.typed.entry(k.clone()).or_insert_with(|| TextEdit::new("")).insert("\n");
+    f.edit(d, tab).insert("\n");
     mark_custom_active(d, &k, multi);
 }

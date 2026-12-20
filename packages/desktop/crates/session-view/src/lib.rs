@@ -701,16 +701,11 @@ pub trait TimelineHost: Sized + 'static {
     fn secret_draft(&self, _form_id: &str) -> Option<&dock::secret::Draft> {
         None
     }
-    /// Mutable ephemeral draft for pending `env-secret` form `form_id`, initializing with `default_scope`.
-    fn secret_draft_mut(
-        &mut self,
-        _form_id: &str,
-        _default_scope: opencode_kit::model::EnvSecretScope,
-    ) -> Option<&mut dock::secret::Draft> {
+    fn secret_draft_mut(&mut self, _form_id: &str) -> Option<&mut dock::secret::Draft> {
         None
     }
-    /// Saves a write-only environment secret and replies to its `env-secret` form.
-    fn secret_save(&mut self, _req: dock::secret::SaveRequest, _tx: &mut Tx) {}
+    fn secret_busy(&self, _form_id: &str) -> bool { false }
+    fn secret_save(&mut self, _form_id: &str) {}
     /// Dismisses/cancels a pending `env-secret` form.
     fn secret_dismiss(&mut self, _form_id: &str, _tx: &mut Tx) {}
     /// Records one per-window timeline cache (`projection`, `stamp_cache`, `group_hash`) lookup.

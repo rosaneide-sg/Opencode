@@ -318,7 +318,7 @@ fn pending_heap_bytes(p: &opencode_kit::model::Pending) -> usize {
                 total = total
                     .saturating_add(s.name.capacity())
                     .saturating_add(s.reason.as_ref().map_or(0, String::capacity))
-                    .saturating_add(s.project_id.as_ref().map_or(0, String::capacity))
+                    .saturating_add(s.destination.capacity())
                     .saturating_add(s.call_id.as_ref().map_or(0, String::capacity));
             }
             total

@@ -175,7 +175,6 @@ fn any_settings_focused(sp: &crate::settings::pages::State) -> bool {
         || sp.projects.filter.focused
         || sp.project.name.focused
         || sp.project.startup.focused
-        || sp.secrets.editor.as_ref().is_some_and(|ed| ed.name.focused || ed.value.focused)
 }
 
 fn blur_settings_inputs(sp: &mut crate::settings::pages::State) {
@@ -187,7 +186,6 @@ fn blur_settings_inputs(sp: &mut crate::settings::pages::State) {
     sp.projects.filter.focused = false;
     sp.project.name.focused = false;
     sp.project.startup.focused = false;
-    sp.secrets.blur();
 }
 
 /// Clears focus across non-rename text inputs (composer, search, suggestions, pickers, dialogs,
@@ -336,8 +334,9 @@ pub fn dismiss_touch_keyboard(s: &mut App) -> bool {
     changed |= blur_slot(
         s,
         &crate::question::QUESTION,
-        |q| q.typed.values().any(|e| e.focused),
+        |q| q.secret.focused() || q.typed.values().any(|e| e.focused),
         |q| {
+            q.secret.blur();
             for edit in q.typed.values_mut() {
                 edit.focused = false;
             }

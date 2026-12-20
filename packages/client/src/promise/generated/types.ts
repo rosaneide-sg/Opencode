@@ -408,10 +408,6 @@ export type FormWhen1 = { key: string; op: "eq" | "neq"; value: string | number 
 
 export type FormValue1 = string | number | boolean | Array<string>
 
-export type EnvSecretName = string
-
-export type EnvSecretScope = "global" | "project"
-
 export type SessionStatus =
   | { type: "idle" }
   | {
@@ -468,8 +464,6 @@ export type ArtifactVisibility = "local" | "private" | "public"
 export type ArtifactID = string
 
 export type ArtifactTime = { created: number; updated: number }
-
-export type EnvSecretID = string
 
 export type MachineTransport =
   | { type: "websocket" }
@@ -817,6 +811,7 @@ export type FormStringField = {
   default?: string
   options?: Array<FormOption>
   custom?: boolean
+  experimental?: { sensitive?: boolean }
 }
 
 export type FormMultiselectField = {
@@ -1247,6 +1242,7 @@ export type FormStringField1 = {
   default?: string
   options?: Array<FormOption>
   custom?: boolean
+  experimental?: { sensitive?: boolean }
 }
 
 export type FormNumberField1 = {
@@ -1325,15 +1321,6 @@ export type ArtifactInfo = {
   url: string
   visibility?: ArtifactVisibility
   time: ArtifactTime
-}
-
-export type EnvSecretSummary = {
-  id: EnvSecretID
-  name: EnvSecretName
-  scope: EnvSecretScope
-  projectID?: ProjectID
-  timeCreated: number
-  timeUpdated: number
 }
 
 export type MachineStatus =
@@ -2469,15 +2456,6 @@ export type SessionAssetRemoved = {
   type: "session.asset.removed"
   location?: LocationRef
   data: { sessionID: SessionID; assetID: string }
-}
-
-export type EnvSecretUpdated = {
-  id: EventID
-  created: number
-  metadata?: { [x: string]: any }
-  type: "env_secret.updated"
-  location?: LocationRef
-  data: { name: EnvSecretName; scope: EnvSecretScope; projectID?: ProjectID }
 }
 
 export type SessionStatusUpdated = {
@@ -3660,7 +3638,6 @@ export type V2Event =
   | SessionAssetAdded
   | SessionAssetUpdated
   | SessionAssetRemoved
-  | EnvSecretUpdated
   | SessionStatusUpdated
   | SessionIdle
   | TuiPromptAppend
@@ -4364,6 +4341,7 @@ export type SessionFormCreateInput = {
             readonly description?: string
           }>
           readonly custom?: boolean
+          readonly experimental?: { readonly sensitive?: boolean }
         }
       | {
           readonly key: string
@@ -4466,6 +4444,7 @@ export type SessionFormCreateInput = {
             readonly description?: string
           }>
           readonly custom?: boolean
+          readonly experimental?: { readonly sensitive?: boolean }
         }
       | {
           readonly key: string
@@ -5329,7 +5308,6 @@ export type EventSubscribeInput = {
         | "session.asset.added"
         | "session.asset.updated"
         | "session.asset.removed"
-        | "env_secret.updated"
         | "session.status"
         | "session.idle"
         | "tui.prompt.append"
@@ -5642,30 +5620,6 @@ export type ExperimentalArtifactsViewInput = {
 }
 
 export type ExperimentalArtifactsViewOutput = globalThis.Uint8Array
-
-export type ExperimentalSecretListInput = {
-  readonly projectID?: string | undefined
-  readonly scope?: ("global" | "project") | undefined
-}
-
-export type ExperimentalSecretListOutput = { data: Array<EnvSecretSummary> }["data"]
-
-export type ExperimentalSecretSetInput = {
-  readonly name: string
-  readonly value: string
-  readonly scope: "global" | "project"
-  readonly projectID?: string | undefined
-}
-
-export type ExperimentalSecretSetOutput = { data: EnvSecretSummary }["data"]
-
-export type ExperimentalSecretRemoveInput = {
-  readonly name: string
-  readonly scope: "global" | "project"
-  readonly projectID?: string | undefined
-}
-
-export type ExperimentalSecretRemoveOutput = void
 
 export type ExperimentalJobListInput = {
   readonly sessionID?: string | undefined

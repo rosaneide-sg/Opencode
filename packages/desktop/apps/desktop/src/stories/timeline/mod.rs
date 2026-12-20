@@ -12,6 +12,7 @@ pub(crate) mod motion_audit;
 pub(crate) mod odometer;
 pub(crate) mod question;
 pub(crate) mod rewind;
+pub(crate) mod secret;
 pub(crate) mod selection;
 pub(crate) mod status_move;
 pub(crate) mod status_traces;

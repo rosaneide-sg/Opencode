@@ -21,7 +21,7 @@ pub enum Action {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Reply {
     Answering { attempt: Attempt },
-    Sending { attempt: Attempt, action: Action },
+    Sending { attempt: Attempt },
     /// The server took the reply; the form stays busy until the server settles it.
     Replied { attempt: Attempt },
 }
@@ -50,18 +50,19 @@ pub fn step(state: &mut Reply, event: Event<'_>) -> Effects<Effect> {
         // The request leaves before anything else hears of the submit.
         (Reply::Answering { attempt }, Event::Send(action)) => {
             let attempt = Attempt(attempt.0 + 1);
-            *state = Reply::Sending { attempt, action: action.clone() };
+            // Move the answer into the write; sensitive fields must not linger in reply state.
+            *state = Reply::Sending { attempt };
             Effects::one(Effect::Send { attempt, action })
         }
-        (Reply::Sending { attempt, .. }, Event::Succeeded { attempt: due }) if *attempt == due => {
+        (Reply::Sending { attempt }, Event::Succeeded { attempt: due }) if *attempt == due => {
             *state = Reply::Replied { attempt: due };
             Effects::none()
         }
-        (Reply::Sending { attempt, .. }, Event::Failed { attempt: due, error }) if *attempt == due => {
+        (Reply::Sending { attempt }, Event::Failed { attempt: due, error }) if *attempt == due => {
             *state = Reply::Answering { attempt: due };
             Effects::one(Effect::ToastFailed(Some(error.to_owned())))
         }
-        (Reply::Sending { attempt, .. }, Event::TimedOut { attempt: due }) if *attempt == due => {
+        (Reply::Sending { attempt }, Event::TimedOut { attempt: due }) if *attempt == due => {
             *state = Reply::Answering { attempt: due };
             Effects::two(Effect::Abort, Effect::ToastFailed(None))
         }

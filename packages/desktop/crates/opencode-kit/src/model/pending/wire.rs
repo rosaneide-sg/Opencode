@@ -14,7 +14,7 @@ use crate::json::lenient::{
     StrictLenientU64, StrictSeq, StrictStringItem, lenient_arms, strict_drain_map,
     strict_drain_seq, strict_map,
 };
-use crate::model::{EnvSecretScope, SecretRequestMeta};
+use crate::model::SecretRequestMeta;
 
 struct NonEmptySeq(bool);
 
@@ -265,42 +265,46 @@ strict_map!('de, ToolId, ToolId(None), |map| {
     Ok(ToolId(id))
 });
 
+struct DestinationLabel(Option<String>);
+
+strict_map!('de, DestinationLabel, DestinationLabel(None), |map| {
+    let mut label = None;
+    while let Some(k) = map.next_key::<KeyStr<'de>>()? {
+        if &*k == "label" {
+            label = map.next_value::<StrictLenientString>()?.0;
+        } else {
+            map.next_value::<StrictIgnored>()?;
+        }
+    }
+    Ok(DestinationLabel(label))
+});
+
 #[derive(Default)]
 struct FormMeta {
     kind: Option<String>,
     name: Option<String>,
     reason: Option<String>,
-    project_id: Option<String>,
-    default_scope: Option<String>,
+    destination: Option<String>,
     call_id: Option<String>,
 }
 
 impl FormMeta {
-    fn into_secret_and_kind(self) -> (Option<SecretRequestMeta>, Option<String>) {
-        let secret = if self.kind.as_deref() == Some("env-secret") {
+    /// Same rule as `parse_form`: a secret request is exactly one sensitive `value` field.
+    fn into_secret_and_kind(self, fields: &[Field]) -> (Option<SecretRequestMeta>, Option<String>) {
+        let asks_secret = matches!(fields, [field] if field.key == "value" && field.kind == FieldKind::Sensitive);
+        let secret = if asks_secret && self.kind.as_deref() == Some("env-secret") {
             self.name
                 .as_deref()
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
-                .map(|name| {
+                .zip(self.destination.filter(|d| !d.is_empty()))
+                .map(|(name, destination)| {
                     let reason = self
                         .reason
                         .as_deref()
                         .map(str::trim)
                         .filter(|s| !s.is_empty())
                         .map(str::to_owned);
-                    let project_id = self
-                        .project_id
-                        .as_deref()
-                        .map(str::trim)
-                        .filter(|s| !s.is_empty())
-                        .map(str::to_owned);
-                    let default_scope = match self.default_scope.as_deref() {
-                        Some("global") => EnvSecretScope::Global,
-                        Some("project") => EnvSecretScope::Project,
-                        _ if project_id.is_some() => EnvSecretScope::Project,
-                        _ => EnvSecretScope::Global,
-                    };
                     let call_id = self
                         .call_id
                         .as_deref()
@@ -310,8 +314,7 @@ impl FormMeta {
                     SecretRequestMeta {
                         name: name.to_owned(),
                         reason,
-                        project_id,
-                        default_scope,
+                        destination,
                         call_id,
                     }
                 })
@@ -330,8 +333,7 @@ strict_map!('de, FormMeta, FormMeta::default(), |map| {
             "kind" => out.kind = map.next_value::<StrictLenientString>()?.0,
             "name" => out.name = map.next_value::<StrictLenientString>()?.0,
             "reason" => out.reason = map.next_value::<StrictLenientString>()?.0,
-            "projectID" => out.project_id = map.next_value::<StrictLenientString>()?.0,
-            "defaultScope" => out.default_scope = map.next_value::<StrictLenientString>()?.0,
+            "destination" => out.destination = map.next_value::<DestinationLabel>()?.0,
             "tool" => out.call_id = map.next_value::<ToolId>()?.0,
             _ => {
                 map.next_value::<StrictIgnored>()?;
@@ -375,6 +377,20 @@ strict_map!('de, WireFieldOption, WireFieldOption(empty_option()), |map| {
     Ok(WireFieldOption(opt))
 });
 
+struct SensitiveMarker(bool);
+
+strict_map!('de, SensitiveMarker, SensitiveMarker(false), |map| {
+    let mut sensitive = false;
+    while let Some(k) = map.next_key::<KeyStr<'de>>()? {
+        if &*k == "sensitive" {
+            sensitive = map.next_value::<StrictLenientBool>()?.0 == Some(true);
+        } else {
+            map.next_value::<StrictIgnored>()?;
+        }
+    }
+    Ok(SensitiveMarker(sensitive))
+});
+
 struct WireField(Option<Field>);
 
 impl SeqItem for WireField {
@@ -409,6 +425,7 @@ strict_map!('de, WireField, WireField(Some(empty_field())), |map| {
     let mut required = false;
     let mut min_items = None;
     let mut max_items = None;
+    let mut sensitive = false;
 
     while let Some(k) = map.next_key::<KeyStr<'de>>()? {
         match &*k {
@@ -428,6 +445,7 @@ strict_map!('de, WireField, WireField(Some(empty_field())), |map| {
             "maxItems" => {
                 max_items = map.next_value::<StrictLenientU64>()?.0.and_then(|n| usize::try_from(n).ok());
             }
+            "experimental" => sensitive = map.next_value::<SensitiveMarker>()?.0,
             _ => {
                 map.next_value::<StrictIgnored>()?;
             }
@@ -442,6 +460,7 @@ strict_map!('de, WireField, WireField(Some(empty_field())), |map| {
         "boolean" => FieldKind::Boolean,
         "number" | "integer" => FieldKind::Number,
         "multiselect" => FieldKind::Multi,
+        "string" if sensitive => FieldKind::Sensitive,
         _ => FieldKind::Text,
     };
     Ok(WireField(Some(Field {
@@ -484,7 +503,7 @@ impl FormBody {
                 .or(self.directory)
                 .filter(|d| !d.is_empty())
         });
-        let (secret, kind) = self.meta.into_secret_and_kind();
+        let (secret, kind) = self.meta.into_secret_and_kind(&self.fields);
         Some(Pending::Form {
             id: self.id,
             session: self.session,

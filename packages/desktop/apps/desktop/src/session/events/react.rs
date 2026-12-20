@@ -134,6 +134,21 @@ impl App {
                 *self.kernel.slots.get_mut(&TAIL_CHANGE) = TailChange::Live { route, from };
             }
         }
+        // Like PendingSecretCard in packages/session-ui/src/tools/secret.tsx, focus a new
+        // inline request once. A child session's request is focused by the dock morph.
+        if ty == "form.created" && e.done.status {
+            let form = e.data.get("form").unwrap_or(&e.data);
+            if let Some(id) = form["id"].as_str()
+                && let Some(opencode_kit::model::Pending::Form { session, secret: Some(_), .. }) =
+                    self.pending.iter().find(|p| p.id() == id)
+                && self.showing_here(session)
+                && self.dock_face_str().is_none()
+            {
+                self.composer.focused = false;
+                self.kernel.slots.get_mut(&crate::question::QUESTION).secret.draft_mut(id).edit.set_focused(true);
+                tx.focus_when_shown(format!("secret-input-{id}"), false);
+            }
+        }
         let reacted = self.react_with(e, Some(tx));
         // An inbox event can admit the next waiting Requeue; this commit still owns the `Tx`.
         reacted | promoted | crate::queue::flush_descents(self, tx)

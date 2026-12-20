@@ -238,10 +238,15 @@ impl App {
 
     /// The answer to send, or None while a required field is empty.
     pub fn form_answer(&self, id: &str) -> Option<Value> {
-        let Some(Pending::Form { fields, .. }) = self.pending.iter().find(|p| p.id() == id) else {
+        let Some(Pending::Form { fields, secret, .. }) = self.pending.iter().find(|p| p.id() == id) else {
             return None;
         };
-        self.kernel.slots.get(&crate::question::QUESTION).answer(id, fields)
+        let dock = self.kernel.slots.get(&crate::question::QUESTION);
+        if secret.is_some() {
+            let edit = &dock.secret.get(id)?.edit;
+            return (!edit.is_empty()).then(|| edit.expose_secret(|value| serde_json::json!({ "value": value })));
+        }
+        dock.answer(id, fields)
     }
 
     pub fn submit_form(&mut self, id: &str) {
@@ -253,6 +258,11 @@ impl App {
     }
 
     pub fn dismiss_form(&mut self, id: &str) {
+        if let Some(Pending::Form { fields, .. }) = self.pending.iter().find(|p| p.id() == id)
+            && fields.iter().any(|f| f.kind == opencode_kit::model::FieldKind::Sensitive)
+        {
+            self.kernel.slots.get_mut(&crate::question::QUESTION).forget(id);
+        }
         self.send_form(id, Action::Dismiss);
     }
 
@@ -267,7 +277,7 @@ impl App {
         };
         let mut by_name = None;
         for p in &self.pending {
-            let Pending::Form { id, session, directory, secret: Some(meta), .. } = p else {
+            let Pending::Form { id, session, secret: Some(meta), .. } = p else {
                 continue;
             };
             if session != active {
@@ -275,66 +285,17 @@ impl App {
             }
             let make = || session_view::dock::secret::PendingSecretForm {
                 form_id: id.clone(),
-                session_id: session.clone(),
-                directory: directory.clone(),
                 name: meta.name.clone(),
                 reason: meta.reason.clone(),
-                default_scope: meta.default_scope,
-                project_id: meta.project_id.clone(),
-                call_id: meta.call_id.clone(),
+                destination: meta.destination.clone(),
             };
             if !call_id.is_empty() && meta.call_id.as_deref() == Some(call_id) {
                 return Some(make());
             }
-            if by_name.is_none() && !name.is_empty() && meta.name == name {
+            if by_name.is_none() && meta.call_id.is_none() && !name.is_empty() && meta.name == name {
                 by_name = Some(make());
             }
         }
         by_name
-    }
-
-    /// Writes a secret via `PUT /api/experimental/secret` and replies to its `env-secret` form.
-    pub fn save_secret_form(&mut self, req: session_view::dock::secret::SaveRequest) {
-        let form = req.form_id.clone();
-        let sent = self.write(opencode_kit::client::Write::SaveSecretForm {
-            name: req.name,
-            value: req.value,
-            scope: req.scope,
-            project_id: req.project_id,
-            session: req.session_id,
-            form: req.form_id,
-            directory: req.directory,
-        });
-        if !sent && let Some(d) = self.kernel.slots.get_mut(&crate::question::QUESTION).secret.get_mut(&form) {
-            d.busy = false;
-            d.error = Some(opencode_i18n::t!("common.requestFailed").to_owned());
-        }
-    }
-
-    /// Applies the worker outcome of `Write::SaveSecretForm` (`Incoming::SecretFormSettled`).
-    pub fn secret_form_settled(
-        &mut self,
-        form: &str,
-        name: &str,
-        error: Option<opencode_kit::wire_error::WireError>,
-    ) {
-        match error {
-            None => {
-                self.forget(form);
-                crate::status_toast::succeed(
-                    self,
-                    opencode_i18n::t!("settings.secrets.toast.saved", name = name),
-                    "",
-                );
-            }
-            Some(err) => {
-                if let Some(d) = self.kernel.slots.get_mut(&crate::question::QUESTION).secret.get_mut(form) {
-                    d.busy = false;
-                    d.error = Some(err.to_string());
-                } else {
-                    crate::status_toast::failed_wire(self, opencode_i18n::t!("common.requestFailed"), &err);
-                }
-            }
-        }
     }
 }

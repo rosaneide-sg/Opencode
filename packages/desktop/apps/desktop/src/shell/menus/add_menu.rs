@@ -31,25 +31,19 @@ use opencode_i18n::t;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Item {
     Attach,
-    Secret,
     Commands,
     Context,
     Shell,
 }
 
 impl Item {
-    fn visible(env_secrets: bool) -> Vec<Item> {
-        if env_secrets {
-            vec![Item::Attach, Item::Secret, Item::Commands, Item::Context, Item::Shell]
-        } else {
-            vec![Item::Attach, Item::Commands, Item::Context, Item::Shell]
-        }
+    fn visible() -> [Item; 4] {
+        [Item::Attach, Item::Commands, Item::Context, Item::Shell]
     }
 
     fn key(self) -> &'static str {
         match self {
             Item::Attach => "attach",
-            Item::Secret => "secret",
             Item::Commands => "commands",
             Item::Context => "context",
             Item::Shell => "shell",
@@ -59,7 +53,6 @@ impl Item {
     fn label(self) -> &'static str {
         match self {
             Item::Attach => t!("ui.promptInput.attachments"),
-            Item::Secret => t!("settings.secrets.action.add"),
             Item::Commands => t!("ui.promptInput.commands"),
             Item::Context => t!("ui.promptInput.context"),
             Item::Shell => t!("ui.promptInput.shell"),
@@ -69,7 +62,6 @@ impl Item {
     fn keycaps(self) -> Vec<String> {
         match self {
             Item::Attach => crate::keymap::Bind::Attach.keycaps(),
-            Item::Secret => Vec::new(),
             Item::Commands => vec!["/".into()],
             Item::Context => vec!["@".into()],
             Item::Shell => vec!["!".into()],
@@ -224,7 +216,7 @@ impl App {
     }
 
     pub fn add_menu(&mut self, event: MenuEvent, tx: &mut Tx) {
-        let items = Item::visible(crate::session::meta::flags::env_secrets_for_composer(self));
+        let items = Item::visible();
         let slot: &mut AddMenu = &mut *self.kernel.slots.get_mut(&ADD_MENU);
         slot.active_plugin = None;
         if let Some(MenuEffect::FocusTrigger { ring }) = step_menu(&mut slot.menu, &items, event) {
@@ -252,7 +244,6 @@ impl App {
         self.close_add_menu(Close::Picked, tx);
         match item {
             Item::Attach => self.pick_attachment(tx),
-            Item::Secret => crate::session::composer::secrets::open_add(self, "", tx),
             Item::Commands => self.open_commands(tx),
             Item::Context => self.open_context(tx),
             Item::Shell => {
@@ -351,7 +342,7 @@ impl App {
     }
 
     fn move_add_active(&mut self, step: Option<i64>, end: bool) {
-        let items = Item::visible(crate::session::meta::flags::env_secrets_for_composer(self));
+        let items = Item::visible();
         let plugins: Vec<String> = crate::plugin_host::commands::composer_add_menu_items(self).into_iter().filter(|x| x.2).map(|x| x.0).collect();
         let total = items.len() + plugins.len();
         if total == 0 { return; }
@@ -578,7 +569,7 @@ pub fn menu(s: &App, p: &Pal) -> Option<[El; 2]> {
     } else if let Some(active) = s.kernel.slots.get(&ADD_MENU).active() {
         menu = menu.active_descendant(format!("add-{}", active.key()));
     }
-    for item in Item::visible(crate::session::meta::flags::env_secrets_for_composer(s)) {
+    for item in Item::visible() {
         if item == Item::Commands {
             menu = menu.child(rune::hairline(p.border_muted).key("add-separator").my(4.0).mx(-2.0));
         }

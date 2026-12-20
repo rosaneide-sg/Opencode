@@ -511,7 +511,10 @@ pub(super) fn timeline_fx_stamp(s: &App, shown: &str) -> u64 {
             let mut secret = false;
             for p in &family {
                 (p.id(), p.session(), std::mem::discriminant(*p)).hash(&mut ph);
-                if matches!(p, opencode_kit::model::Pending::Form { .. }) { secret = true; }
+                if matches!(p, opencode_kit::model::Pending::Form { secret: Some(_), .. }) {
+                    secret = true;
+                    s.kernel.slots.untracked(&crate::permission::PERMISSION_SENT).for_server(s.checkout.active_untracked()).busy(p.id()).hash(&mut ph);
+                }
             }
             (if family.is_empty() { 0 } else { ph.finish() }, secret)
         };

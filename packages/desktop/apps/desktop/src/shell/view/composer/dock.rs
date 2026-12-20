@@ -241,9 +241,9 @@ pub(in crate::shell::view) fn composer_chrome_stamp_hash(s: &App) -> u64 {
     h.finish()
 }
 
-/// O(1)-when-empty stamp for composer attachments, uploads, quotes, context selections, and
-/// per-scope secret bars/chips. Returns `0` when all are empty so clean tabs hash identically.
-fn composer_attachments_stamp(s: &App, session_id: Option<&str>) -> u64 {
+/// O(1)-when-empty stamp for composer attachments, uploads, quotes, and context selections.
+/// Returns `0` when all are empty so clean tabs hash identically.
+fn composer_attachments_stamp(s: &App) -> u64 {
     let queue_cell = s.composer_ext.attach.queue_tracked();
     let attach = rune::Tracked::untracked(queue_cell);
     let server = s.checkout.active_untracked();
@@ -254,8 +254,7 @@ fn composer_attachments_stamp(s: &App, session_id: Option<&str>) -> u64 {
     let mut scoped_uploads = attach.upload_cards_for(server, draft).peekable();
     let has_own_attach = !attach.files.is_empty() || !attach.paths.is_empty() || !attach.context.is_empty();
     let quote_any = s.kernel.slots.untracked(&crate::quote::QUOTE).any();
-    let secrets_ver = s.kernel.slots.version(&crate::session::composer::secrets::COMPOSER_SECRETS);
-    if !has_own_attach && scoped_uploads.peek().is_none() && !quote_any && secrets_ver == 0 {
+    if !has_own_attach && scoped_uploads.peek().is_none() && !quote_any {
         return 0;
     }
     let mut h = DefaultHasher::new();
@@ -282,9 +281,6 @@ fn composer_attachments_stamp(s: &App, session_id: Option<&str>) -> u64 {
     upload_count.hash(&mut h);
     if quote_any {
         (true, s.kernel.slots.version(&crate::quote::QUOTE)).hash(&mut h);
-    }
-    if secrets_ver != 0 {
-        (secrets_ver, session_id).hash(&mut h);
     }
     h.finish()
 }
@@ -454,7 +450,7 @@ fn composer_body_hash(
             chrome_stamp,
             super::composer_body_submit_flags(s, is_session_route, busy || editing || shell_mode || touch),
             composer_launch_token(s),
-            composer_attachments_stamp(s, session_id),
+            composer_attachments_stamp(s),
             ghost_ver,
             ghost_active,
         ),

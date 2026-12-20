@@ -4,7 +4,7 @@
 use std::ops::ControlFlow;
 use std::rc::Rc;
 
-use opencode_kit::model::Pending;
+use opencode_kit::model::{FieldKind, Pending};
 use rune::{KeyEvent, TextEdit, Tx};
 use rune_knobs::Knobs;
 
@@ -29,7 +29,6 @@ pub(super) trait DockOps: 'static {
     fn dock_reply_permission(&mut self, id: &str, decision: &str);
     fn dock_submit_form(&mut self, id: &str);
     fn dock_dismiss_form(&mut self, id: &str);
-    fn dock_save_secret(&mut self, req: secret::SaveRequest, tx: &mut Tx);
     fn dock_waiting(&self, id: &str) -> bool;
     fn dock_busy(&self, id: &str) -> bool;
     fn dock_refocus(&self) -> bool;
@@ -75,9 +74,6 @@ impl<S: DockHost> DockOps for S {
     }
     fn dock_dismiss_form(&mut self, id: &str) {
         <S as DockHost>::dock_dismiss_form(self, id);
-    }
-    fn dock_save_secret(&mut self, req: secret::SaveRequest, tx: &mut Tx) {
-        <S as DockHost>::dock_save_secret(self, req, tx);
     }
     fn dock_waiting(&self, id: &str) -> bool {
         <S as DockHost>::dock_waiting(self, id)
@@ -160,8 +156,11 @@ pub(super) fn morph(s: &mut dyn DockOps, tx: &mut Tx) {
         // `blocked()`), so the hidden editor must not retain focus and intercept Escape/Stop.
         let from_composer = s.composer_edit().focused;
         s.composer_edit_mut().focused = false;
-        question_focus_on_morph(s, from_composer, tx);
-        secret::focus_on_morph_ops(s, tx);
+        if question::has_asking_ops(s) {
+            question_focus_on_morph(s, from_composer, tx);
+        } else {
+            secret::focus_on_morph_ops(s, tx);
+        }
     }
 }
 
@@ -441,7 +440,7 @@ pub(super) fn question_activate_kept_draft(s: &mut dyn DockOps, f: &Form, tab: u
 #[inline(never)]
 pub(super) fn question_enter_field(s: &mut dyn DockOps, f: &Form, tab: usize) {
     s.composer_edit_mut().focused = false;
-    s.dock_mut().typed_mut(&f.id, &f.fields[tab].key).focused = true;
+    f.edit(s.dock_mut(), tab).focused = true;
 }
 
 #[inline(never)]
@@ -523,8 +522,9 @@ pub(super) fn question_type_text(s: &mut dyn DockOps, text: &str) {
     };
     let (tab, _) = question::place_dock(s.dock(), &f);
     question_start_typing(s, &f, tab);
-    let t = s.dock_mut().typed_mut(&f.id, &f.fields[tab].key);
+    let t = f.edit(s.dock_mut(), tab);
     *t = TextEdit::new(text);
+    t.set_secure(f.fields[tab].kind == FieldKind::Sensitive);
     t.focused = true;
 }
 

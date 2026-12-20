@@ -97,8 +97,7 @@ impl Dock {
         for (k, draft) in &self.secret.drafts {
             total = total
                 .saturating_add(k.capacity())
-                .saturating_add(draft.edit.text.capacity())
-                .saturating_add(draft.error.as_ref().map_or(0, String::capacity));
+                .saturating_add(draft.edit.capacity());
         }
         total
     }

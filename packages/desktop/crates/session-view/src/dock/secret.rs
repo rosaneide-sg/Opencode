@@ -1,23 +1,22 @@
-//! Subagent environment secret request dock (`packages/app/src/session/requests/session-secret-dock.tsx`,
-//! `opencode#68325`) and shared per-form draft state + masked form builder for both the dock
-//! fallback and inline timeline `request_secret` cards (`crate::tools::secret`, `form.session != active_session`).
+//! `request_secret` for subagents (historical `packages/app/src/session/requests/session-secret-dock.tsx`)
+//! and the shared masked input used by inline timeline cards. Both use the standard form reply machine.
 
 use std::collections::HashMap;
 use std::ops::ControlFlow;
 
-use opencode_kit::model::{EnvSecretScope, Pending, SecretRequestMeta};
+use opencode_kit::model::{Pending, SecretRequestMeta};
 use opencode_ui::virtual_key::{with_prefixed_key, with_stack_key_parts};
-use rune::{El, Key, TextEdit, TextStyle, Tx, col, icon, row, spacer, text};
-use rune_kit::TextInput;
+use rune::{El, Key, SecretInput, TextStyle, Tx, col, icon, row, secret_input, text};
+use rune_kit::headless::TextField;
 use rune_theme_opencode::icons as ic;
 
 use super::{DockHost, Variant, button, face_transition, ops};
 use crate::focus::FocusExt;
-use crate::palette::{Elevate as _, Pal, kit};
+use crate::palette::{Elevate as _, Pal};
 
 const NAME: TextStyle = TextStyle::new(12.0, 560.0).mono().lh(16.0);
 const REASON: TextStyle = TextStyle::new(12.0, 440.0).lh(16.0);
-const SCOPE: TextStyle = TextStyle::new(11.0, 500.0).lh(14.0);
+const DESTINATION: TextStyle = TextStyle::new(11.0, 500.0).lh(14.0);
 const INPUT: TextStyle = TextStyle::new(12.0, 440.0).mono().lh(16.0);
 const ERROR: TextStyle = TextStyle::new(12.0, 440.0).lh(16.0);
 
@@ -25,61 +24,15 @@ const ERROR: TextStyle = TextStyle::new(12.0, 440.0).lh(16.0);
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PendingSecretForm {
     pub form_id: String,
-    pub session_id: String,
-    pub directory: Option<String>,
     pub name: String,
     pub reason: Option<String>,
-    pub default_scope: EnvSecretScope,
-    pub project_id: Option<String>,
-    pub call_id: Option<String>,
+    pub destination: String,
 }
 
-/// Payload handed to the host when the user saves a secret from a timeline card or dock.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct SaveRequest {
-    pub form_id: String,
-    pub session_id: String,
-    pub directory: Option<String>,
-    pub name: String,
-    pub value: String,
-    pub scope: EnvSecretScope,
-    pub project_id: Option<String>,
-}
-
-impl SaveRequest {
-    pub(crate) fn from_pending(req: &PendingSecretForm, value: String, scope: EnvSecretScope) -> Self {
-        let project_id = (scope == EnvSecretScope::Project).then(|| req.project_id.clone()).flatten();
-        Self {
-            form_id: req.form_id.clone(),
-            session_id: req.session_id.clone(),
-            directory: req.directory.clone(),
-            name: req.name.clone(),
-            value,
-            scope,
-            project_id,
-        }
-    }
-}
-
-/// Ephemeral UI state for one pending `env-secret` form (never persisted).
+/// Rune keeps the editor secure even while its characters are revealed.
 pub struct Draft {
-    pub edit: TextEdit,
-    pub revealed: bool,
-    pub scope: EnvSecretScope,
-    pub busy: bool,
-    pub error: Option<String>,
-}
-
-impl Draft {
-    pub fn new(default_scope: EnvSecretScope) -> Self {
-        Self { edit: TextEdit::new(""), revealed: false, scope: default_scope, busy: false, error: None }
-    }
-
-    pub fn clear_secret(&mut self) {
-        self.edit.text.clear();
-        self.edit = TextEdit::new("");
-        self.revealed = false;
-    }
+    pub edit: SecretInput,
+    pub error: Option<&'static str>,
 }
 
 /// Shared draft map stored on [`super::Dock`] so both inline cards and the fallback dock
@@ -94,24 +47,32 @@ impl State {
         self.drafts.get(form_id)
     }
 
-    pub fn get_mut(&mut self, form_id: &str) -> Option<&mut Draft> {
-        self.drafts.get_mut(form_id)
+    pub fn draft_mut(&mut self, form_id: &str) -> &mut Draft {
+        self.drafts.entry(form_id.to_owned()).or_insert_with(|| Draft {
+            edit: SecretInput::empty(),
+            error: None,
+        })
     }
 
-    pub fn draft_mut(&mut self, form_id: &str, default_scope: EnvSecretScope) -> &mut Draft {
-        self.drafts.entry(form_id.to_owned()).or_insert_with(|| Draft::new(default_scope))
+    pub fn focused(&self) -> bool {
+        self.drafts.values().any(|d| d.edit.is_focused())
+    }
+
+    pub fn blur(&mut self) {
+        for d in self.drafts.values_mut() {
+            d.edit.set_focused(false);
+            d.edit.set_revealed(false);
+        }
     }
 
     pub fn forget(&mut self, form_id: &str) {
-        if let Some(mut d) = self.drafts.remove(form_id) {
-            d.clear_secret();
-        }
+        self.drafts.remove(form_id);
     }
 }
 
 fn with_asking_ops(
     s: &dyn ops::DockOps,
-    f: &mut dyn FnMut(&str, &str, Option<&str>, &SecretRequestMeta),
+    f: &mut dyn FnMut(&str, &str, &SecretRequestMeta),
 ) {
     let Some(active) = s.active_session_id() else {
         return;
@@ -119,14 +80,14 @@ fn with_asking_ops(
     let mut is_child = None;
     let mut called = false;
     s.visit_dock_pending(active, &mut |p| {
-        if let Pending::Form { id, session, directory, secret: Some(m), .. } = p
+        if let Pending::Form { id, session, secret: Some(m), .. } = p
             && session.as_str() != active
             && (!*is_child.get_or_insert_with(|| s.dock_parent(active).is_some())
                 || ops::perm_under(s, session, active))
         {
             if !called {
                 called = true;
-                f(id, session, directory.as_deref(), m);
+                f(id, session, m);
             }
             ControlFlow::Break(())
         } else {
@@ -135,32 +96,32 @@ fn with_asking_ops(
     });
 }
 
+/// The waiting form and the session that raised it.
 #[inline(never)]
-fn asking_ops(s: &dyn ops::DockOps) -> Option<PendingSecretForm> {
+fn asking_ops(s: &dyn ops::DockOps) -> Option<(PendingSecretForm, String)> {
     let mut out = None;
-    with_asking_ops(s, &mut |id, session, directory, m| {
-        out = Some(PendingSecretForm {
-            form_id: id.to_owned(),
-            session_id: session.to_owned(),
-            directory: directory.map(str::to_owned),
-            name: m.name.clone(),
-            reason: m.reason.clone(),
-            default_scope: m.default_scope,
-            project_id: m.project_id.clone(),
-            call_id: m.call_id.clone(),
-        });
+    with_asking_ops(s, &mut |id, session, m| {
+        out = Some((
+            PendingSecretForm {
+                form_id: id.to_owned(),
+                name: m.name.clone(),
+                reason: m.reason.clone(),
+                destination: m.destination.clone(),
+            },
+            session.to_owned(),
+        ));
     });
     out
 }
 
 /// The background subagent `env-secret` form waiting on the open session, if any.
 #[inline]
-pub fn asking<S: DockHost>(s: &S) -> Option<PendingSecretForm> { asking_ops(s) }
+pub fn asking<S: DockHost>(s: &S) -> Option<PendingSecretForm> { asking_ops(s).map(|(req, _)| req) }
 
 #[inline(never)]
 pub(super) fn id_ops(s: &dyn ops::DockOps) -> Option<String> {
     let mut out = None;
-    with_asking_ops(s, &mut |id, _, _, _| out = Some(id.to_owned()));
+    with_asking_ops(s, &mut |id, _, _| out = Some(id.to_owned()));
     out
 }
 
@@ -170,18 +131,16 @@ pub fn id<S: DockHost>(s: &S) -> Option<String> { id_ops(s) }
 #[inline(never)]
 pub(super) fn has_asking_ops(s: &dyn ops::DockOps) -> bool {
     let mut found = false;
-    with_asking_ops(s, &mut |_, _, _, _| found = true);
+    with_asking_ops(s, &mut |_, _, _| found = true);
     found
 }
 
 #[inline(never)]
 pub(super) fn focus_on_morph_ops(s: &mut dyn ops::DockOps, tx: &mut Tx) {
-    let mut found = None;
-    with_asking_ops(s, &mut |id, _, _, m| found = Some((id.to_owned(), m.default_scope)));
-    let Some((form_id, default_scope)) = found else {
+    let Some(form_id) = id_ops(s) else {
         return;
     };
-    s.dock_mut().secret.draft_mut(&form_id, default_scope).edit.focused = true;
+    s.dock_mut().secret.draft_mut(&form_id).edit.set_focused(true);
     tx.focus_when_shown(format!("secret-dock-input-{form_id}"), tx.focus_visible());
 }
 
@@ -194,7 +153,7 @@ fn is_active_dock_ops(s: &dyn ops::DockOps, bound: &super::BoundRequest) -> bool
         return false;
     }
     let mut matched = false;
-    with_asking_ops(s, &mut |id, session, _, _| matched = id == bound.id && session == bound.session);
+    with_asking_ops(s, &mut |id, session, _| matched = id == bound.id && session == bound.session);
     matched
 }
 
@@ -206,11 +165,7 @@ fn is_rendered_dock_ops(s: &dyn ops::DockOps, form_id: &str) -> bool {
 
 #[inline(never)]
 fn dismiss_dock_ops(s: &mut dyn ops::DockOps, form_id: &str, tx: &mut Tx) {
-    if is_rendered_dock_ops(s, form_id)
-        && !s.dock().secret.get(form_id).is_some_and(|d| d.busy)
-        && !s.dock_busy(form_id)
-    {
-        s.dock_mut().secret.forget(form_id);
+    if is_rendered_dock_ops(s, form_id) && !s.dock_busy(form_id) {
         s.dock_dismiss_form(form_id);
         ops::morph(s, tx);
     }
@@ -220,35 +175,31 @@ fn dismiss_dock_ops(s: &mut dyn ops::DockOps, form_id: &str, tx: &mut Tx) {
 fn dismiss_dock<S: DockHost>(s: &mut S, form_id: &str, tx: &mut Tx) { dismiss_dock_ops(s, form_id, tx); }
 
 #[inline(never)]
-fn dock_draft_mut_ops<'a>(s: &'a mut dyn ops::DockOps, id: &str, scope: EnvSecretScope) -> Option<&'a mut Draft> {
-    is_rendered_dock_ops(s, id).then(|| s.dock_mut().secret.draft_mut(id, scope))
+fn dock_draft_mut_ops<'a>(s: &'a mut dyn ops::DockOps, id: &str) -> Option<&'a mut Draft> {
+    is_rendered_dock_ops(s, id).then(|| s.dock_mut().secret.draft_mut(id))
 }
 
 #[inline]
-fn dock_draft_mut<'a, S: DockHost>(s: &'a mut S, id: &str, scope: EnvSecretScope) -> Option<&'a mut Draft> {
-    dock_draft_mut_ops(s, id, scope)
+fn dock_draft_mut<'a, S: DockHost>(s: &'a mut S, id: &str) -> Option<&'a mut Draft> {
+    dock_draft_mut_ops(s, id)
 }
 
 #[inline(never)]
-fn save_dock_ops(s: &mut dyn ops::DockOps, req: SaveRequest, tx: &mut Tx) {
-    if is_rendered_dock_ops(s, &req.form_id) {
-        s.dock_save_secret(req, tx);
+fn save_dock_ops(s: &mut dyn ops::DockOps, form_id: &str) {
+    if is_rendered_dock_ops(s, form_id) {
+        s.dock_submit_form(form_id);
     }
 }
 
 #[inline]
-fn save_dock<S: DockHost>(s: &mut S, req: SaveRequest, tx: &mut Tx) { save_dock_ops(s, req, tx); }
-
-pub(crate) fn scope_pill_box(p: &Pal, key: &str, label: &'static str) -> El {
-    row().key(key).h(20.0).px(7.0).center_y().radius(5.0).fill(p.bg_base).box_shadow(Pal::ring_in(p.border)).child(text(label).font(SCOPE).color(p.muted))
-}
+fn save_dock<S: DockHost>(s: &mut S, form_id: &str) { save_dock_ops(s, form_id); }
 
 pub(crate) fn secret_reason_text(p: &Pal, key: &str, reason: &str, is_error: bool) -> El {
     let t = text(reason.to_owned()).key(key).font(REASON).color(if is_error { p.danger } else { p.muted }).truncate().shrink().min_w(0.0).help(reason.to_owned());
     if is_error { t.role("alert") } else { t }
 }
 
-pub(crate) fn secret_header_row(p: &Pal, prefix: &'static str, name: &str, subtitle: Option<El>, scope: Option<El>) -> El {
+pub(crate) fn secret_header_row(p: &Pal, prefix: &'static str, name: &str, subtitle: Option<El>, destination: Option<El>) -> El {
     let title = with_prefixed_key(prefix, "-title", |k| row().key(k))
         .grow(1.0)
         .shrink()
@@ -259,7 +210,11 @@ pub(crate) fn secret_header_row(p: &Pal, prefix: &'static str, name: &str, subti
         .child(
             with_prefixed_key(prefix, "-name", |k| text(name.to_owned()).key(k))
                 .font(NAME)
-                .color(p.text),
+                .color(p.text)
+                .truncate()
+                .shrink()
+                .min_w(0.0)
+                .help(name.to_owned()),
         )
         .children(subtitle);
     with_prefixed_key(prefix, "-header", |k| row().key(k))
@@ -268,19 +223,7 @@ pub(crate) fn secret_header_row(p: &Pal, prefix: &'static str, name: &str, subti
         .center_y()
         .gap(8.0)
         .child(title)
-        .child(spacer().min_w(0.0))
-        .children(scope)
-}
-
-pub(crate) struct SecretLabels {
-    pub scope: &'static str,
-    pub scope_tip: Option<&'static str>,
-    pub placeholder: &'static str,
-    pub show: &'static str,
-    pub hide: &'static str,
-    pub dismiss: &'static str,
-    pub save: &'static str,
-    pub empty_err: &'static str,
+        .children(destination)
 }
 
 pub(crate) struct SecretFormSpec<'a, S: 'static> {
@@ -291,44 +234,40 @@ pub(crate) struct SecretFormSpec<'a, S: 'static> {
     pub draft: Option<&'a Draft>,
     pub busy: bool,
     pub subtitle: Option<(&'a str, bool)>,
-    pub labels: SecretLabels,
     pub is_busy: fn(&S, &str) -> bool,
-    pub mut_draft: for<'d> fn(&'d mut S, &str, EnvSecretScope) -> Option<&'d mut Draft>,
+    pub mut_draft: for<'d> fn(&'d mut S, &str) -> Option<&'d mut Draft>,
     pub on_dismiss: fn(&mut S, &str, &mut Tx),
-    pub on_save: fn(&mut S, SaveRequest, &mut Tx),
+    pub on_save: fn(&mut S, &str),
     pub guard: Option<std::rc::Rc<dyn Fn(&S) -> bool>>,
 }
 
+/// Whether the draft holds a value to send; an empty one shows the error instead.
 #[inline(never)]
-fn prepare_save_secret(d: &mut Draft, req: &PendingSecretForm, empty_err: &'static str, tx: &mut Tx) -> Option<SaveRequest> {
-    if d.busy { return None; }
-    if d.edit.text.is_empty() {
-        d.error = Some(empty_err.to_owned());
-        d.edit.focused = true;
-        tx.instant();
-        return None;
+fn prepare_save_secret(d: &mut Draft) -> bool {
+    if d.edit.is_empty() {
+        d.error = Some(opencode_i18n::t!("ui.secret.emptyError"));
+        d.edit.set_focused(true);
+        return false;
     }
-    (d.busy, d.error) = (true, None);
-    let scope = if req.project_id.is_some() { d.scope } else { EnvSecretScope::Global };
-    Some(SaveRequest::from_pending(req, d.edit.text.clone(), scope))
+    d.edit.set_revealed(false);
+    true
 }
 
 #[inline]
 fn submit_secret<S: 'static>(
     s: &mut S,
-    req: &PendingSecretForm,
-    empty_err: &'static str,
+    id: &str,
     is_busy: fn(&S, &str) -> bool,
-    mut_draft: for<'d> fn(&'d mut S, &str, EnvSecretScope) -> Option<&'d mut Draft>,
-    on_save: fn(&mut S, SaveRequest, &mut Tx),
+    mut_draft: for<'d> fn(&'d mut S, &str) -> Option<&'d mut Draft>,
+    on_save: fn(&mut S, &str),
     tx: &mut Tx,
 ) {
-    if is_busy(s, &req.form_id) { return; }
-    let Some(save_req) = mut_draft(s, &req.form_id, req.default_scope)
-        .and_then(|d| prepare_save_secret(d, req, empty_err, tx))
-    else { return };
+    if is_busy(s, id) { return; }
+    let Some(d) = mut_draft(s, id) else { return };
     tx.instant();
-    on_save(s, save_req, tx);
+    if prepare_save_secret(d) {
+        on_save(s, id);
+    }
 }
 
 fn guard_ok<S>(g: &Option<std::rc::Rc<dyn Fn(&S) -> bool>>, s: &S) -> bool {
@@ -343,12 +282,11 @@ struct SecretFormData<'a> {
     draft: Option<&'a Draft>,
     busy: bool,
     subtitle: Option<(&'a str, bool)>,
-    labels: &'a SecretLabels,
 }
 
 struct SecretWire<'a> {
-    scope: &'a dyn Fn(El) -> El,
-    input: &'a dyn Fn(TextInput) -> TextInput,
+    edit: &'a dyn Fn(El) -> El,
+    input: &'a dyn Fn(TextField) -> TextField,
     eye: &'a dyn Fn(El) -> El,
     dismiss: &'a dyn Fn(El) -> El,
     save: &'a dyn Fn(El) -> El,
@@ -356,56 +294,50 @@ struct SecretWire<'a> {
 
 #[inline(never)]
 fn render_secret_form_parts_inner(p: &Pal, d: SecretFormData<'_>, wire: &SecretWire<'_>) -> (El, El) {
-    let (prefix, req, lbl) = (d.prefix, d.req, d.labels);
-    let scope_btn = req.project_id.is_some().then(|| {
-        let mut b = with_prefixed_key(prefix, "-scope", |k| scope_pill_box(p, k, lbl.scope))
-            .role("button")
-            .label(lbl.scope.to_owned());
-        if let Some(tip) = lbl.scope_tip {
-            b = b.help(tip.to_owned());
-        }
-        if d.busy {
-            b.disabled(true).opacity(0.5)
-        } else {
-            (wire.scope)(b.focus_default(p).hover(p.hover).press(p.pressed))
-        }
-    });
+    let (prefix, req) = (d.prefix, d.req);
+    let destination = with_prefixed_key(prefix, "-destination", |k| {
+        text(opencode_i18n::t!("ui.secret.destination", destination = &req.destination)).key(k)
+    })
+    .font(DESTINATION)
+    .color(p.muted)
+    .truncate()
+    .shrink()
+    .min_w(0.0)
+    .help(req.destination.clone());
     let subtitle = d.subtitle.map(|(txt, is_err)| {
         with_prefixed_key(prefix, "-reason", |k| secret_reason_text(p, k, txt, is_err))
     });
-    let header = secret_header_row(p, prefix, &req.name, subtitle, scope_btn);
+    let header = secret_header_row(p, prefix, &req.name, subtitle, Some(destination));
 
-    let empty_edit = TextEdit::new("");
+    let empty_edit = SecretInput::empty();
     let edit = d.draft.map_or(&empty_edit, |dr| &dr.edit);
-    let revealed = d.draft.is_some_and(|dr| dr.revealed);
-    let err_msg = d.draft.and_then(|dr| dr.error.as_deref());
+    let revealed = edit.is_revealed();
+    let err_msg = d.draft.and_then(|dr| dr.error);
     let has_err = err_msg.is_some();
 
-    let mut input = (wire.input)(
-        TextInput::new(edit)
-            .placeholder(lbl.placeholder)
-            .label(req.name.clone())
+    let input = (wire.edit)(
+        with_stack_key_parts(&[prefix, "-input-", req.form_id.as_str()], |k| secret_input(edit, INPUT).key(k))
+            .color(p.text)
             .spellcheck(false)
-            .width(None)
-            .height(30.0)
-            .plain()
-            .text_style(INPUT)
+            .placeholder(opencode_i18n::t!("ui.secret.placeholder"), p.faint)
+            .caret(p.text, p.selection)
             .selection_style(p.field_selection)
+            .grow(1.0)
+            .shrink()
+            .min_w(0.0),
+    );
+    let mut field = (wire.input)(
+        TextField::wrap(input)
+            .single_line()
+            .secure(true)
+            .label(req.name.clone())
             .disabled(d.busy)
             .invalid(has_err),
     );
-    if !revealed {
-        input = input.secure();
-    }
     if let Some(msg) = err_msg {
-        input = input.description(msg);
+        field = field.description(msg);
     }
-    let mut input_el = with_stack_key_parts(&[prefix, "-input-", req.form_id.as_str()], |k| {
-        input.build(&kit(p)).key(k)
-    })
-    .grow(1.0)
-    .shrink()
-    .min_w(0.0);
+    let mut input_el = field.build();
     if has_err {
         let err_key = if d.subtitle.is_some_and(|(_, is_err)| is_err) {
             format!("{prefix}-reason")
@@ -415,11 +347,12 @@ fn render_secret_form_parts_inner(p: &Pal, d: SecretFormData<'_>, wire: &SecretW
         input_el = input_el.described_by(err_key);
     }
 
-    let eye_label = if revealed { lbl.hide } else { lbl.show };
+    let eye_label = if revealed { opencode_i18n::t!("ui.secret.hideValue") } else { opencode_i18n::t!("ui.secret.showValue") };
     let eye = (wire.eye)(
         with_prefixed_key(prefix, "-eye", |k| row().key(k))
             .role("button")
             .label(eye_label.to_owned())
+            .disabled(d.busy)
             .size(22.0, 22.0)
             .center()
             .radius(4.0)
@@ -429,16 +362,16 @@ fn render_secret_form_parts_inner(p: &Pal, d: SecretFormData<'_>, wire: &SecretW
     )
     .child(icon(if revealed { &ic::OUTLINE_EYE_SLASH } else { &ic::OUTLINE_EYE }, 14.0).color(p.icon_muted));
 
-    let input_box = secret_input_box(p, prefix, has_err, edit.focused, input_el, eye);
+    let input_box = secret_input_box(p, prefix, has_err, edit.is_focused(), input_el, eye);
     let mut dismiss_btn = with_prefixed_key(prefix, "-dismiss", |k| {
-        button(p, k, lbl.dismiss, Variant::Ghost, None, !d.busy)
+        button(p, k, opencode_i18n::t!("ui.secret.dismiss"), Variant::Ghost, None, !d.busy)
     });
     if !d.busy {
         dismiss_btn = (wire.dismiss)(dismiss_btn);
     }
-    let save_live = !d.busy && !edit.text.is_empty();
+    let save_live = !d.busy && !edit.is_empty();
     let mut save_btn = with_prefixed_key(prefix, "-save", |k| {
-        button(p, k, lbl.save, Variant::Submit, None, save_live)
+        button(p, k, opencode_i18n::t!("ui.secret.save"), Variant::Submit, None, save_live)
     });
     if save_live {
         save_btn = (wire.save)(save_btn);
@@ -450,38 +383,30 @@ fn render_secret_form_parts_inner(p: &Pal, d: SecretFormData<'_>, wire: &SecretW
 #[inline]
 pub(crate) fn render_secret_form_parts<S: 'static>(p: &Pal, spec: SecretFormSpec<'_, S>) -> (El, El) {
     let (req, guard) = (spec.req, spec.guard);
-    let (mut_draft, is_busy, on_dismiss, on_save, empty_err, def_scope) =
-        (spec.mut_draft, spec.is_busy, spec.on_dismiss, spec.on_save, spec.labels.empty_err, req.default_scope);
+    let (mut_draft, is_busy, on_dismiss, on_save) = (spec.mut_draft, spec.is_busy, spec.on_dismiss, spec.on_save);
     let data = SecretFormData {
         prefix: spec.prefix, row_key: spec.row_key, fixed_row_h: spec.fixed_row_h, req,
-        draft: spec.draft, busy: spec.busy, subtitle: spec.subtitle, labels: &spec.labels,
+        draft: spec.draft, busy: spec.busy, subtitle: spec.subtitle,
     };
     render_secret_form_parts_inner(p, data, &SecretWire {
-        scope: &|b| {
+        edit: &|input| {
             let (fid, g) = (req.form_id.clone(), guard.clone());
-            b.on_press(move |s: &mut S, tx: &mut Tx| {
-                if !guard_ok(&g, s) { return; }
-                tx.instant();
-                if let Some(d) = mut_draft(s, &fid, def_scope) {
-                    d.scope = if d.scope == EnvSecretScope::Project { EnvSecretScope::Global } else { EnvSecretScope::Project };
-                }
-            })
+            input.on_secret_edit_opt(move |s: &mut S| guard_ok(&g, s).then(|| mut_draft(s, &fid).map(|d| &mut d.edit)).flatten())
         },
-        input: &|input| {
-            let (fid_e, fid_c, fid_k, req_s) = (req.form_id.clone(), req.form_id.clone(), req.form_id.clone(), req.clone());
-            let (ge, gc, gk, gs) = (guard.clone(), guard.clone(), guard.clone(), guard.clone());
-            input
-                .on_edit_opt(move |s: &mut S| guard_ok(&ge, s).then(|| mut_draft(s, &fid_e, def_scope).map(|d| &mut d.edit)).flatten())
-                .on_change(move |s: &mut S, _tx: &mut Tx| { if guard_ok(&gc, s) && let Some(d) = mut_draft(s, &fid_c, def_scope) { d.error = None; } })
+        input: &|field| {
+            let (fid_c, fid_k, fid_s) = (req.form_id.clone(), req.form_id.clone(), req.form_id.clone());
+            let (gc, gk, gs) = (guard.clone(), guard.clone(), guard.clone());
+            field
+                .on_change(move |s: &mut S, _tx: &mut Tx| { if guard_ok(&gc, s) && let Some(d) = mut_draft(s, &fid_c) { d.error = None; } })
                 .on_key(move |s: &mut S, ev, tx| if ev.key == Key::Escape && guard_ok(&gk, s) { on_dismiss(s, &fid_k, tx); true } else { false })
-                .on_submit(move |s: &mut S, tx: &mut Tx| if guard_ok(&gs, s) { submit_secret(s, &req_s, empty_err, is_busy, mut_draft, on_save, tx); })
+                .on_submit(move |s: &mut S, tx: &mut Tx| if guard_ok(&gs, s) { submit_secret(s, &fid_s, is_busy, mut_draft, on_save, tx); })
         },
         eye: &|b| {
             let (fid, g) = (req.form_id.clone(), guard.clone());
             b.on_press(move |s: &mut S, tx: &mut Tx| {
                 if !guard_ok(&g, s) { return; }
                 tx.instant();
-                if let Some(d) = mut_draft(s, &fid, def_scope) { d.revealed = !d.revealed; }
+                if let Some(d) = mut_draft(s, &fid) { d.edit.toggle_visibility(); }
             })
         },
         dismiss: &|b| {
@@ -489,25 +414,19 @@ pub(crate) fn render_secret_form_parts<S: 'static>(p: &Pal, spec: SecretFormSpec
             b.on_press(move |s: &mut S, tx: &mut Tx| if guard_ok(&g, s) { on_dismiss(s, &fid, tx); })
         },
         save: &|b| {
-            let (req_s, g) = (req.clone(), guard.clone());
-            b.on_press(move |s: &mut S, tx: &mut Tx| if guard_ok(&g, s) { submit_secret(s, &req_s, empty_err, is_busy, mut_draft, on_save, tx); })
+            let (fid, g) = (req.form_id.clone(), guard.clone());
+            b.on_press(move |s: &mut S, tx: &mut Tx| if guard_ok(&g, s) { submit_secret(s, &fid, is_busy, mut_draft, on_save, tx); })
         },
     })
 }
 
 /// The subagent secret dock's face in the composer slot (`SessionSecretDock`).
 pub fn face<S: DockHost>(s: &S, p: &Pal) -> Option<Vec<El>> {
-    let req = asking(s)?;
-    let bound = super::BoundRequest::capture(s, &req.form_id, &req.session_id);
+    let (req, session) = asking_ops(s)?;
+    let bound = super::BoundRequest::capture(s, &req.form_id, &session);
     s.dock().set_rendered(Some(super::RenderedDock { kind: super::DockKind::Secret, bound: std::rc::Rc::clone(&bound) }));
     let draft = s.dock().secret.get(&req.form_id);
-    let scope = draft.map_or(req.default_scope, |d| d.scope);
-    let busy = draft.is_some_and(|d| d.busy) || s.dock_busy(&req.form_id);
-    let (scope_lbl, scope_tip) = if scope == EnvSecretScope::Project {
-        (opencode_i18n::t!("settings.secrets.scope.project"), opencode_i18n::t!("settings.secrets.scope.projectDescription"))
-    } else {
-        (opencode_i18n::t!("settings.secrets.scope.global"), opencode_i18n::t!("settings.secrets.scope.globalDescription"))
-    };
+    let busy = s.dock_busy(&req.form_id);
     let (header, input_row) = render_secret_form_parts::<S>(
         p,
         SecretFormSpec {
@@ -518,16 +437,6 @@ pub fn face<S: DockHost>(s: &S, p: &Pal) -> Option<Vec<El>> {
             draft,
             busy,
             subtitle: req.reason.as_deref().map(|r| (r, false)),
-            labels: SecretLabels {
-                scope: scope_lbl,
-                scope_tip: Some(scope_tip),
-                placeholder: opencode_i18n::t!("settings.secrets.field.value.placeholder"),
-                show: opencode_i18n::t!("settings.secrets.action.showValue"),
-                hide: opencode_i18n::t!("settings.secrets.action.hideValue"),
-                dismiss: opencode_i18n::t!("ui.common.dismiss"),
-                save: opencode_i18n::t!("common.save"),
-                empty_err: opencode_i18n::t!("settings.secrets.error.emptyValue"),
-            },
             is_busy: S::dock_busy,
             mut_draft: dock_draft_mut::<S>,
             on_dismiss: dismiss_dock::<S>,
@@ -535,7 +444,7 @@ pub fn face<S: DockHost>(s: &S, p: &Pal) -> Option<Vec<El>> {
             guard: Some(std::rc::Rc::new(move |s: &S| is_active_dock_ops(s, &bound))),
         },
     );
-    let error = draft.and_then(|d| d.error.as_deref());
+    let error = draft.and_then(|d| d.error);
     Some(vec![secret_dock_frame(p, &req.form_id, req.name, header, input_row, error, face_transition(s.knobs()))])
 }
 

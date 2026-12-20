@@ -78,8 +78,6 @@ pub trait DockHost: ComposerHost {
     /// Sends form `id`'s answer (`Dock::answer`).
     fn dock_submit_form(&mut self, id: &str);
     fn dock_dismiss_form(&mut self, id: &str);
-    /// Saves a write-only environment secret and replies to its waiting `env-secret` form.
-    fn dock_save_secret(&mut self, _req: secret::SaveRequest, _tx: &mut Tx) {}
     /// Whether request `id` still waits.
     fn dock_waiting(&self, id: &str) -> bool;
     /// Whether request `id`'s reply is on its way or taken (Desktop's `isPermissionResponding`,

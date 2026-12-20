@@ -84,6 +84,8 @@ impl Pending {
 pub enum FieldKind {
     /// Free text, or one of `options` (plus free text when `custom`).
     Text,
+    /// A string answered only through a secure editor, never a notification.
+    Sensitive,
     Number,
     Boolean,
     /// Any number of `options`.
@@ -129,7 +131,7 @@ pub fn parse_form(v: &Value) -> Option<Pending> {
             .filter(|d| !d.is_empty())
             .map(str::to_owned)
     });
-    let fields = v["fields"]
+    let fields: Vec<Field> = v["fields"]
         .as_array()
         .into_iter()
         .flatten()
@@ -142,6 +144,7 @@ pub fn parse_form(v: &Value) -> Option<Pending> {
                 "boolean" => FieldKind::Boolean,
                 "number" | "integer" => FieldKind::Number,
                 "multiselect" => FieldKind::Multi,
+                "string" if f["experimental"]["sensitive"] == true => FieldKind::Sensitive,
                 _ => FieldKind::Text,
             },
             options: f["options"]
@@ -160,9 +163,21 @@ pub fn parse_form(v: &Value) -> Option<Pending> {
                 .flatten(),
         })
         .collect();
-    let secret = parse_secret_request_meta(&v["metadata"]);
+    let secret = match fields.as_slice() {
+        [field] if field.key == "value" && field.kind == FieldKind::Sensitive => parse_secret_request_meta(&v["metadata"]),
+        _ => None,
+    };
     let kind = v["metadata"]["kind"].as_str().filter(|k| !k.is_empty()).map(str::to_owned);
     Some(Pending::Form { id, session: s(&v["sessionID"]), directory, title: s(&v["title"]), fields, secret, kind })
+}
+
+/// Display metadata only. The value belongs to the pending form, never the transcript.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SecretRequestMeta {
+    pub name: String,
+    pub reason: Option<String>,
+    pub destination: String,
+    pub call_id: Option<String>,
 }
 
 fn parse_secret_request_meta(meta: &Value) -> Option<SecretRequestMeta> {
@@ -171,13 +186,7 @@ fn parse_secret_request_meta(meta: &Value) -> Option<SecretRequestMeta> {
     }
     let name = meta.get("name").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty())?.to_owned();
     let reason = meta.get("reason").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned);
-    let project_id = meta.get("projectID").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned);
-    let default_scope = match meta.get("defaultScope").and_then(Value::as_str) {
-        Some("global") => EnvSecretScope::Global,
-        Some("project") => EnvSecretScope::Project,
-        _ if project_id.is_some() => EnvSecretScope::Project,
-        _ => EnvSecretScope::Global,
-    };
+    let destination = meta["destination"]["label"].as_str().filter(|d| !d.is_empty())?.to_owned();
     let call_id = meta.get("tool").and_then(|t| t.get("id")).and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned);
-    Some(SecretRequestMeta { name, reason, project_id, default_scope, call_id })
+    Some(SecretRequestMeta { name, reason, destination, call_id })
 }

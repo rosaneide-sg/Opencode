@@ -272,7 +272,7 @@ fn face_inner(s: &dyn face_ops::FaceOps, p: &Pal, f: &Form, bound: std::rc::Rc<B
     let on = s.dock().custom_on(&k);
     let empty_edit = TextEdit::new("");
     let shown_edit = s.dock().typed.get(&k).unwrap_or(&empty_edit);
-    let has_text = !shown_edit.text.trim().is_empty();
+    let has_text = has_typed_text_dock(s.dock(), &f, tab, true);
     let (unchosen, custom_chosen, mark_shown) = (!on && has_text, on && has_text, shown_edit.focused || has_text);
     let input = s.build_custom_input(p, CustomInputArgs { f, bound: &bound, tab, live, unchosen });
     let custom_mark = (n > 0).then(|| {
@@ -420,7 +420,7 @@ fn key_with_ops(s: &mut dyn ops::DockOps, f: Form, ev: &KeyEvent, tx: &mut Tx) -
 #[inline(never)]
 fn focus_field_end_ops<'a>(s: &'a mut dyn ops::DockOps, f: &Form, tab: usize) -> &'a mut TextEdit {
     ops::question_enter_field(s, f, tab);
-    let edit = s.dock_mut().typed_mut(&f.id, &f.fields[tab].key);
+    let edit = f.edit(s.dock_mut(), tab);
     let end = edit.text.len();
     edit.set_selection(end, end);
     edit

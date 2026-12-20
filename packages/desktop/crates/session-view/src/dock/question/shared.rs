@@ -193,6 +193,7 @@ fn has_typed_text_for(d: &Dock, form_id: &str, field_key: &str, trimmed: bool) -
 
 #[inline(never)]
 pub(super) fn has_typed_text_in(d: &Dock, f: &Form, tab: usize, trimmed: bool) -> bool {
+    let trimmed = trimmed && f.fields[tab].kind != FieldKind::Sensitive;
     has_typed_text_for(d, &f.id, &f.fields[tab].key, trimmed)
 }
 
@@ -312,7 +313,11 @@ pub(super) fn build_custom_input<S: DockHost>(s: &S, p: &Pal, f: &Form, bound: &
     let edit = s.dock().typed.get(&f.key(tab)).unwrap_or(&empty_edit);
     let (id, field_key) = (f.id.clone(), f.fields[tab].key.clone());
     let (on_focus, on_change, on_key) = (spec.on_focus, spec.on_change, spec.on_key);
-    let mut input = custom_input_face(p, edit, s.composer_spellcheck(), spec.font, spec.label, (spec.ink, spec.placeholder_ink));
+    let sensitive = f.fields[tab].kind == FieldKind::Sensitive;
+    let mut input = custom_input_face(p, edit, !sensitive && s.composer_spellcheck(), spec.font, spec.label, (spec.ink, spec.placeholder_ink));
+    if sensitive {
+        input = input.secure();
+    }
     if live {
         let (b_edit, b_focus, b_change, b_key) = (
             std::rc::Rc::clone(bound),
@@ -325,7 +330,7 @@ pub(super) fn build_custom_input<S: DockHost>(s: &S, p: &Pal, f: &Form, bound: &
                 if !asking_matches(s, &b_edit) {
                     return None;
                 }
-                Some(s.dock_mut().typed_mut(&id, &field_key))
+                Some(s.dock_mut().field_edit(&id, &field_key, sensitive))
             })
             .on_focus_change(move |s: &mut S, focused: bool, _tx: &mut Tx| {
                 if focused && let Some(f) = asking_for(s, &b_focus) {
